@@ -235,9 +235,11 @@ h1 em{font-style:italic;color:var(--muted)}
 .views{position:absolute;left:calc(var(--u)*3);top:calc(var(--u)*2.5);
   display:flex;gap:1px;z-index:2;background:var(--line-2);
   border:1px solid var(--line);border-radius:2px;overflow:hidden}
-.views button{padding:9px 14px;color:var(--dim);background:rgba(8,9,12,.62);
+.views button{padding:9px 14px;color:var(--muted);background:rgba(8,9,12,.78);
   transition:color .16s,background .16s}
 .views button:hover{color:var(--bone)}
+.view-short{display:none}
+@media(max-width:550px){.view-long{display:none}.view-short{display:inline}}
 .views button[aria-pressed="true"]{color:var(--ink);background:var(--bone)}
 #softBtn{color:var(--warn)}
 
@@ -247,6 +249,7 @@ h1 em{font-style:italic;color:var(--muted)}
   text-align:right;font-family:var(--data);font-size:var(--t-xs);
   font-variant-numeric:tabular-nums;letter-spacing:.02em;color:var(--dim);
   pointer-events:none;line-height:1.8}
+.stage.view-detail .dims{display:none}
 .dims b{display:block;color:var(--muted);font-weight:400}
 
 /* ========================================================== панель */
@@ -380,8 +383,8 @@ input[type=range]:active::-webkit-slider-thumb{cursor:grabbing}
   .wrap{padding:0 calc(var(--u)*2)}
   .lede{padding:calc(var(--u)*5) 0 calc(var(--u)*3)}
   .specs{grid-template-columns:1fr}
-  .views{left:var(--u);top:var(--u)}
-  .views button{padding:8px 10px}
+  .views{left:var(--u);top:var(--u);max-width:calc(100% - 2*var(--u));flex-wrap:wrap}
+  .views button{padding:8px 8px;letter-spacing:.11em}
 }
 </style>
 
@@ -405,10 +408,11 @@ input[type=range]:active::-webkit-slider-thumb{cursor:grabbing}
     <div class="stage" id="stage">
       <div class="load">Cutting the leather…</div>
       <div class="views" id="views">
-        <button data-view="hero" aria-pressed="true">Three-quarter</button>
+        <button data-view="hero" aria-pressed="true" aria-label="Three-quarter"><span class="view-long">Three-quarter</span><span class="view-short" aria-hidden="true">¾</span></button>
         <button data-view="front" aria-pressed="false">Front</button>
         <button data-view="edge" aria-pressed="false">Profile</button>
         <button data-view="back" aria-pressed="false">Back</button>
+        <button data-view="detail" aria-pressed="false" title="Close-up of the leather and initials">Detail</button>
       </div>
       <div class="hint" id="hint">Drag to rotate · drag the initials to move them · scroll to zoom</div>
       <div class="dims"><b>284 × 497 × 46 mm</b>fits a 455 × 260 × 38 racket</div>
@@ -786,7 +790,7 @@ function makeSoft(host){
   /* Рельеф глушим: карты нормалей считались под аппаратный рендер с
      мип-уровнями, а здесь один тексель на пиксель — во всю силу это не
      кожа, а рябь. */
-  const BUMP_SOFT=.42;
+  const BUMP_SOFT=.35;
   const DEC=new Float32Array(256);             // sRGB → линейный, для текстур
   for(let i=0;i<256;i++) DEC[i]=Math.pow(i/255,2.2);
   /* Гамма — по таблице: три Math.pow на пиксель стоят дороже всей
@@ -1144,11 +1148,11 @@ function makeSoft(host){
                неровный отблеск, которого у пластика не бывает. */
             const rgh=rough?bilinear(rough,u,v):.92;
             const gloss=1-rgh;
-            spec=(s4*.9+s8*s8*2.6)*gloss*gloss*.55;
+            spec=(s4*.9+s8*s8*2.6)*gloss*gloss*.42;
             /* На просвет по касательной кожа заметно светлеет */
             const vn=Math.max(0,-(ux*vx+uy*vy+uz*vz));
             const fres=Math.pow(1-vn,5);
-            spec+=fres*.10*(0.35+gloss);
+            spec+=fres*.063*(0.35+gloss);
           } else if(gour){
             lit =(w0*VL[0]*sw[0]+w1*VL[1]*sw[1]+w2*VL[2]*sw[2])/iw;
             spec=(w0*VS[0]*sw[0]+w1*VS[1]*sw[1]+w2*VS[2]*sw[2])/iw;
@@ -1285,9 +1289,9 @@ function makeSoft(host){
     }
     const sp=Math.max(0,ux*hnx+uy*hny+uz*hnz);
     const s2=sp*sp, s4=s2*s2, s8=s4*s4;
-    let spec=(s4*.9+s8*s8*2.6)*gloss*gloss*.55;
+    let spec=(s4*.9+s8*s8*2.6)*gloss*gloss*.42;
     const p=1-Math.max(0,-(ux*vx+uy*vy+uz*vz)), p2=p*p;   // (1-vn)^5 без Math.pow
-    spec+=p*p2*p2*.10*(0.35+gloss);
+    spec+=p*p2*p2*.063*(0.35+gloss);
     VL[i]=lit; VS[i]=spec;
   }
   /* средняя шероховатость карты — по самому мелкому уровню, один раз */
@@ -1868,7 +1872,7 @@ function assemble(MAPS){
     map:MAPS.albedo, normalMap:MAPS.normal, roughnessMap:MAPS.rough,
     normalScale:new THREE.Vector2(MAPS.nscale,MAPS.nscale),
     roughness:1.0, metalness:0, reflectivity:.42,
-    clearcoat:.05, clearcoatRoughness:.62,
+    clearcoat:.025, clearcoatRoughness:.72,
     envMap:ENV, envMapIntensity:.16
   });
   SHELL.geos.forEach(g=>group.add(new THREE.Mesh(g,leather)));
@@ -2152,23 +2156,31 @@ function layoutMono(){
    иначе на невысоком окне вещь просто не влезает в кадр. */
 const VIEWS={hero:[-.42,.30], front:[0,.02], edge:[-1.50,.10], back:[Math.PI,.16]};
 let yaw=-.42,pitch=.30,dist=1180,want=null,userZoom=false;
+let aimX=0,aimY=0,activeView="hero";
 function fitDist(){
   const vFov=camera.fov*Math.PI/180;
   const t=Math.tan(vFov/2);
-  const dV=(MM.l*.60)/t;                       // по высоте, с полями
-  const dH=(MM.w*.62)/(t*Math.max(.2,camera.aspect));  // по ширине
+  const dV=(MM.l*(camera.aspect<1?.65:.60))/t;                       // по высоте, с полями
+  const dH=(MM.w*(camera.aspect<1?.88:.68))/(t*Math.max(.2,camera.aspect));  // по ширине
   return Math.max(620,Math.min(2400,Math.max(dV,dH)));
 }
-function viewTo(name){ return VIEWS[name].concat([fitDist()]); }
+function viewTo(name){
+  if(name==="detail"){
+    const f=Math.tan(camera.fov*Math.PI/360);
+    const d=Math.max(235,Math.min(475,Math.max(108,(state.size+14)/Math.max(.32,camera.aspect))/f));
+    return [-.24,.23,d,state.pos.x,state.pos.y];
+  }
+  return VIEWS[name].concat([fitDist(),0,0]);
+}
 function placeCamera(){
-  camera.position.set(dist*Math.cos(pitch)*Math.sin(yaw),dist*Math.sin(pitch),dist*Math.cos(pitch)*Math.cos(yaw));
-  camera.lookAt(0,0,0);
+  camera.position.set(aimX+dist*Math.cos(pitch)*Math.sin(yaw),aimY+dist*Math.sin(pitch),dist*Math.cos(pitch)*Math.cos(yaw));
+  camera.lookAt(aimX,aimY,0);
 }
 function resize(){
   const w=stage.clientWidth,h=stage.clientHeight;
   if(MODE==="gl") renderer.setSize(w,h,false); else SOFT.setSize(w,h);
   camera.aspect=w/h; camera.fov=w<620?40:30; camera.updateProjectionMatrix();
-  if(!userZoom&&!want){ dist=fitDist(); placeCamera(); }
+  if(!userZoom&&!want){ dist=activeView==="detail"?viewTo("detail")[2]:fitDist(); placeCamera(); }
   /* Смена размера пересоздаёт буфер, то есть стирает картинку. В обычном
      режиме её вернёт следующий кадр — но только если он поймёт, что размер
      другой, поэтому размер входит в признак кадра. В режиме съёмки цикла
@@ -2210,7 +2222,7 @@ document.getElementById("views").addEventListener("click",function(e){
   if(!b.dataset.view) return;
   markView(b.dataset.view);
   idle=false; document.getElementById("hint").style.opacity=0;
-  want=viewTo(b.dataset.view);
+  userZoom=false; want=viewTo(b.dataset.view);
 });
 if(MODE==="gl"){                       // запасной выход, если сцена осталась пустой
   const b=document.createElement("button");
@@ -2222,6 +2234,7 @@ if(MODE==="gl"){                       // запасной выход, если 
 /* Подсветка выбранного ракурса. Снимается, как только зритель сам повернул
    модель: подсвеченная кнопка тогда уже врёт. */
 function markView(name){
+  activeView=name; stage.classList.toggle("view-detail",name==="detail");
   const box=document.getElementById("views");
   if(!box) return;
   for(const b of box.children)
@@ -2246,7 +2259,7 @@ el.addEventListener("pointermove",function(e){
   if(mode==="pinch"){
     if(pset.size===2&&pinch0>0){
       userZoom=true;
-      dist=Math.max(620,Math.min(2400,dist0*pinch0/pinchDist())); placeCamera();
+      dist=Math.max(235,Math.min(2400,dist0*pinch0/pinchDist())); placeCamera();
     }
     return;
   }
@@ -2274,7 +2287,7 @@ el.addEventListener("pointerup",endPtr);
 el.addEventListener("pointercancel",endPtr);
 el.addEventListener("wheel",function(e){
   e.preventDefault(); idle=false; want=null; markView(null); userZoom=true;
-  dist=Math.max(620,Math.min(2400,dist+e.deltaY*.9)); placeCamera();
+  dist=Math.max(235,Math.min(2400,dist+e.deltaY*.9)); placeCamera();
 },{passive:false});
 }
 bindPointer(cv);
@@ -2440,9 +2453,12 @@ function glFrameEmpty(){
 function tick(){
   requestAnimationFrame(tick);
   if(want){
-    yaw+=(want[0]-yaw)*.10; pitch+=(want[1]-pitch)*.10; dist+=(want[2]-dist)*.10;
-    if(Math.abs(want[0]-yaw)<.002&&Math.abs(want[2]-dist)<1.5){
-      yaw=want[0]; pitch=want[1]; dist=want[2]; want=null;
+    const k=reduced?1:.14;
+    yaw+=(want[0]-yaw)*k; pitch+=(want[1]-pitch)*k; dist+=(want[2]-dist)*k;
+    aimX+=(want[3]-aimX)*k; aimY+=(want[4]-aimY)*k;
+    if(Math.abs(want[0]-yaw)<.002&&Math.abs(want[2]-dist)<1.5&&
+       Math.abs(want[3]-aimX)<.3&&Math.abs(want[4]-aimY)<.3){
+      yaw=want[0]; pitch=want[1]; dist=want[2]; aimX=want[3]; aimY=want[4]; want=null;
     }
     placeCamera();
   } else if(idle&&!reduced&&MODE==="gl"){ yaw+=.0016; placeCamera(); }
@@ -2459,7 +2475,7 @@ function tick(){
   const moving=(mode!==null)||(want!==null);
   SOFT.setQuality(moving?.52:1);
   const st=SOFT.stats();
-  const key=yaw.toFixed(4)+"|"+pitch.toFixed(4)+"|"+dist.toFixed(1)+"|"+
+  const key=yaw.toFixed(4)+"|"+pitch.toFixed(4)+"|"+dist.toFixed(1)+"|"+aimX.toFixed(1)+"|"+aimY.toFixed(1)+"|"+
             (moving?"m":"s")+"|"+SOFT.rev()+"|"+st.w+"x"+st.h;
   if(key===lastKey) return;
   lastKey=key;
