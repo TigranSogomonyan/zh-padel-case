@@ -693,6 +693,11 @@ function mixHex(a,b,t){ return new THREE.Color(a).lerp(new THREE.Color(b),t).get
 
 /* =========================================================== рендерер */
 const stage=document.getElementById("stage");
+// Общая для WebGL и Canvas схема. Ближний источник даёт плавный спад
+// освещённости по длине чехла, три направленных смягчают тени.
+const key=new THREE.PointLight(0xFFFFFF,2.35,810,1);
+key.position.set(-80,205,300);
+const DIRECTIONAL=[[-150,760,300,.42],[680,150,420,.22],[230,-430,-600,.17]];
 
 function noWebGL(reason){
   stage.classList.add("ready");
@@ -764,10 +769,10 @@ let LOD=lodFor(MODE);
 
 /* ============================================ растеризатор на canvas 2D
    Обходит сцену, переводит треугольники в мир, отсекает обратные и рисует
-   с z-буфером. Свет — тот же набор направленных источников, что и в WebGL.
+   с z-буфером. Источники света те же, что и в WebGL.
 
-   Два прохода. Пока крутят — быстрый: половина разрешения, плоское
-   затенение по грани. Как только отпустили — чистовой: полное разрешение
+   Два прохода. Пока крутят — быстрый: уменьшенное разрешение,
+   свет по вершинам. Как только отпустили — чистовой: полное разрешение
    экрана (на плотных дисплеях вдвое больше точек, чем CSS-пикселей),
    нормали интерполируются по вершинам, текстуры берутся билинейно, а
    рельеф кожи снимается с карты нормалей через касательную к треугольнику.
@@ -780,19 +785,12 @@ function makeSoft(host){
   const ctx=cv.getContext("2d");
   if(!ctx) throw new Error("2D canvas is unavailable too");
 
-  const LIGHTS=[[-400,700,780,1.50],[-150,760,300,.42],[680,150,420,.22],[230,-430,-600,.30]]
-    .map(function(l){
-      const n=Math.hypot(l[0],l[1],l[2]);
-      return {x:l[0]/n,y:l[1]/n,z:l[2]/n,i:l[3]};
-    });
-  const AMB=.34;
+  const LIGHTS=DIRECTIONAL.map(function([x,y,z,i]){
+    const n=Math.hypot(x,y,z);
+    return {x:x/n,y:y/n,z:z/n,i:i};
+  });
+  const AMB=.29;
   const WRAP=.22;                              // насколько свет заходит за кромку
-  /* Рельеф глушим: карты нормалей считались под аппаратный рендер с
-     мип-уровнями, а здесь один тексель на пиксель — во всю силу это не
-     кожа, а рябь. */
-  const BUMP_SOFT=.35;
-  const DEC=new Float32Array(256);             // sRGB → линейный, для текстур
-  for(let i=0;i<256;i++) DEC[i]=Math.pow(i/255,2.2);
   /* Гамма — по таблице: три Math.pow на пиксель стоят дороже всей
      остальной арифметики вместе взятой. */
   const GN=4096, GAM=new Float32Array(GN+1);
@@ -858,6 +856,14 @@ function makeSoft(host){
     let d;
     try{ d=t.image.getContext("2d").getImageData(0,0,t.image.width,t.image.height); }
     catch(e){ return null; }
+    // Для оттиска усредняем уже взвешенный по покрытию цвет, как в WebGL.
+    if(t.premultiplyAlpha){
+      const p=d.data;
+      for(let i=0;i<p.length;i+=4){
+        const a=p[i+3]/255;
+        p[i]*=a; p[i+1]*=a; p[i+2]*=a;
+      }
+    }
     const levels=[{w:t.image.width,h:t.image.height,d:d.data}];
     let cur=levels[0];
     while(cur.w>=64&&cur.h>=64&&(cur.w&1)===0&&(cur.h&1)===0){
@@ -894,7 +900,9 @@ function makeSoft(host){
     const tex=texPix(material.map);
     const bump=texPix(material.normalMap);
     const rough=texPix(material.roughnessMap);
-    const bumpK=material.normalScale?material.normalScale.x:1;
+    // Процедурные выделки требуют дополнительного сглаживания рельефа.
+    const strength=state.finish==="l037"?1:.35;
+    const bumpK=material.normalScale?material.normalScale.x*strength:1;
     const blend=!!(material.transparent&&material.map);
     const c=material.color?material.color:{r:.6,g:.6,b:.6};
     NM.getNormalMatrix(mat);
@@ -941,7 +949,7 @@ function makeSoft(host){
           const du1=t.ub-t.ua, dv1=t.vb-t.va, du2=t.uc-t.ua, dv2=t.vc-t.va;
           const det=du1*dv2-du2*dv1;
           const uvScale=Math.max(Math.abs(du1),Math.abs(dv1),Math.abs(du2),Math.abs(dv2));
-          t.bump=bump; t.bumpK=bumpK*BUMP_SOFT;
+          t.bump=bump; t.bumpK=bumpK;
           let ok=false;
           if(Math.abs(det)>1e-4*uvScale*uvScale){
             const r=1/det;
@@ -1044,29 +1052,17 @@ function makeSoft(host){
 
       // плоское затенение считается один раз на треугольник
       let flat=0, flatSpec=0;
-      const hx0=LIGHTS[0].x-vx, hy0=LIGHTS[0].y-vy, hz0=LIGHTS[0].z-vz;
-      const hl0=Math.sqrt(hx0*hx0+hy0*hy0+hz0*hz0)||1;
-      const hnx=hx0/hl0, hny=hy0/hl0, hnz=hz0/hl0;
-      if(!smooth&&!bump){
-        flat=AMB;
-        for(let li=0;li<LIGHTS.length;li++){
-          const L=LIGHTS[li], d=fnx*L.x+fny*L.y+fnz*L.z;
-          if(d>0) flat+=d*L.i;
-        }
-        const sp=Math.max(0,fnx*hnx+fny*hny+fnz*hnz);
-        const s2=sp*sp, s4=s2*s2, s8=s4*s4;    // sp^24 без Math.pow
-        flatSpec=s8*s8*s8*.20;
+      if(!t.smooth&&!bump){
+        shade(fnx,fny,fnz,cx,cy,cz,vx,vy,vz,.08,0);
+        flat=VL[0]; flatSpec=VS[0];
       }
-      /* Пока крутят, свет считается той же формулой, что в чистовом
-         проходе, только по вершинам, а не по точкам. Плоское затенение
-         выше — без заворота света и без широкого блика: вещь темнела
-         на треть и меняла фактуру, стоило её тронуть. */
+      // Пока крутят, та же модель света считается по вершинам.
       const gour=!smooth && !bump && t.smooth;
       if(gour){
         const gloss=1-(t.rough?roughMean(t.rough):.92);
-        vertLight(t.nax*flip,t.nay*flip,t.naz*flip,vx,vy,vz,hnx,hny,hnz,gloss,0);
-        vertLight(t.nbx*flip,t.nby*flip,t.nbz*flip,vx,vy,vz,hnx,hny,hnz,gloss,1);
-        vertLight(t.ncx*flip,t.ncy*flip,t.ncz*flip,vx,vy,vz,hnx,hny,hnz,gloss,2);
+        shade(t.nax*flip,t.nay*flip,t.naz*flip,t.ax,t.ay,t.az,vx,vy,vz,gloss,0);
+        shade(t.nbx*flip,t.nby*flip,t.nbz*flip,t.bx,t.by,t.bz,vx,vy,vz,gloss,1);
+        shade(t.ncx*flip,t.ncy*flip,t.ncz*flip,t.cx,t.cy,t.cz,vx,vy,vz,gloss,2);
       }
 
       for(let y=miny;y<=maxy;y++){
@@ -1103,24 +1099,25 @@ function makeSoft(host){
             nz=(w0*t.naz*sw[0]+w1*t.nbz*sw[1]+w2*t.ncz*sw[2])/iw*flip;
           }
 
-          let rr=t.r, gg=t.g, bb=t.b, alpha=1, u=0,v=0;
+          let rr=t.r, gg=t.g, bb=t.b, u=0,v=0;
           if(tex||bump){
             u=(w0*t.ua*sw[0]+w1*t.ub*sw[1]+w2*t.uc*sw[2])/iw;
             v=(w0*t.va*sw[0]+w1*t.vb*sw[1]+w2*t.vc*sw[2])/iw;
           }
           if(tex){
             if(t.blend){
-              const o=nearest(tex,u,v);
-              alpha=tex.d[o+3]/255;
-              if(alpha<0.02) continue;
-              rr=DEC[tex.d[o]]; gg=DEC[tex.d[o+1]]; bb=DEC[tex.d[o+2]];
-            }else{
-              const g2=(fine?bilinear(tex,u,v):tex.d[nearest(tex,u,v)]/255)*1.42;
-              rr*=g2; gg*=g2; bb*=g2;          // зерно кожи как множитель
+              // Тень и отблеск уже заданы в оттиске. Сквозь них видна освещённая кожа.
+              bilinearChannels(tex,u,v,STAMP);
+              if(STAMP[3]<1) continue;
+              const o=k*4, ia=1-STAMP[3]/255;
+              for(let c=0;c<4;c++) col[o+c]=STAMP[c]+col[o+c]*ia;
+              continue;
             }
+            const g2=(fine?bilinear(tex,u,v):tex.d[nearest(tex,u,v)]/255)*1.23;
+            rr*=g2; gg*=g2; bb*=g2;
           }
           if(bump){                            // рельеф зерна из карты нормалей
-            bilinear3(bump,u,v,BMP);
+            bilinearChannels(bump,u,v,BMP);
             const bxs=(BMP[0]/127.5-1)*t.bumpK, bys=(BMP[1]/127.5-1)*t.bumpK,
                   bzs=BMP[2]/127.5-1;
             let mx=t.tx*bxs+t.btx*bys+nx*bzs,
@@ -1132,50 +1129,23 @@ function makeSoft(host){
 
           let lit,spec;
           if(smooth||bump){
-            const nl=Math.sqrt(nx*nx+ny*ny+nz*nz)||1;
-            const ux=nx/nl, uy=ny/nl, uz=nz/nl;
-            /* Кожа заходит в тень мягко: свет немного заворачивается за
-               кромку. Резкая граница «свет-тень» — признак пластика. */
-            lit=AMB;
-            for(let li=0;li<LIGHTS.length;li++){
-              const L=LIGHTS[li], d=(ux*L.x+uy*L.y+uz*L.z+WRAP)/(1+WRAP);
-              if(d>0) lit+=d*L.i;
-            }
-            const sp=Math.max(0,ux*hnx+uy*hny+uz*hnz);
-            const s2=sp*sp, s4=s2*s2, s8=s4*s4;
-            /* Два блика: широкий матовый и узкий. Их доля берётся из карты
-               шероховатости — в бороздах кожа глуше, на плато глаже, отсюда
-               неровный отблеск, которого у пластика не бывает. */
-            const rgh=rough?bilinear(rough,u,v):.92;
-            const gloss=1-rgh;
-            spec=(s4*.9+s8*s8*2.6)*gloss*gloss*.42;
-            /* На просвет по касательной кожа заметно светлеет */
-            const vn=Math.max(0,-(ux*vx+uy*vy+uz*vz));
-            const fres=Math.pow(1-vn,5);
-            spec+=fres*.063*(0.35+gloss);
+            const a=w0*sw[0]/iw, b=w1*sw[1]/iw, c=w2*sw[2]/iw;
+            const wx=a*t.ax+b*t.bx+c*t.cx, wy=a*t.ay+b*t.by+c*t.cy, wz=a*t.az+b*t.bz+c*t.cz;
+            const gloss=1-(rough?bilinear(rough,u,v):.92);
+            shade(nx,ny,nz,wx,wy,wz,vx,vy,vz,gloss,0);
+            lit=VL[0]; spec=VS[0];
           } else if(gour){
             lit =(w0*VL[0]*sw[0]+w1*VL[1]*sw[1]+w2*VL[2]*sw[2])/iw;
             spec=(w0*VS[0]*sw[0]+w1*VS[1]*sw[1]+w2*VS[2]*sw[2])/iw;
           } else { lit=flat; spec=flatSpec; }
 
-          if(!t.blend) zbf[k]=z;
+          zbf[k]=z;
           const o2=k*4;
           // мягкое поджатие светов вместо жёсткого обрезания: тёмная кожа
           // иначе выцветает в зеркальной засветке
           let R=rr*lit+spec, G=gg*lit+spec, Bc=bb*lit+spec;
           R=R/(1+R*.42); G=G/(1+G*.42); Bc=Bc/(1+Bc*.42);
-          if(alpha>=1){
-            col[o2]=enc(R)|0; col[o2+1]=enc(G)|0; col[o2+2]=enc(Bc)|0; col[o2+3]=255;
-          }else{
-            /* Прозрачное кладётся на то, что уже в кадре. Раньше оно
-               смешивалось с собственным цветом материала — у оттиска
-               и тени это белый, отсюда и светлое пятно. */
-            const ia=1-alpha;
-            col[o2]  =enc(R)*alpha+col[o2]*ia;
-            col[o2+1]=enc(G)*alpha+col[o2+1]*ia;
-            col[o2+2]=enc(Bc)*alpha+col[o2+2]*ia;
-            col[o2+3]=255*alpha+col[o2+3]*ia;
-          }
+          col[o2]=enc(R)|0; col[o2+1]=enc(G)|0; col[o2+2]=enc(Bc)|0; col[o2+3]=255;
         }
       }
     }
@@ -1276,23 +1246,26 @@ function makeSoft(host){
     if(ty<0)ty=0; if(ty>=T.h)ty=T.h-1;
     return (ty*T.w+tx)*4;
   }
-  /* Свет в вершине для быстрого прохода. Формула — ровно та, что в
-     чистовом проходе на точку (render, ветка smooth||bump): правишь
-     одну — правь и другую, иначе вещь снова будет меняться при вращении. */
+  // Единый свет для чистового прохода по точкам и быстрого по вершинам.
   const VL=new Float64Array(3), VS=new Float64Array(3);
-  function vertLight(nx,ny,nz,vx,vy,vz,hnx,hny,hnz,gloss,i){
+  function shade(nx,ny,nz,x,y,z,vx,vy,vz,gloss,i){
+    let lx=key.position.x-x, ly=key.position.y-y, lz=key.position.z-z;
     const nl=Math.sqrt(nx*nx+ny*ny+nz*nz)||1, ux=nx/nl, uy=ny/nl, uz=nz/nl;
-    let lit=AMB;
+    const dist=Math.sqrt(lx*lx+ly*ly+lz*lz);
+    lx/=dist; ly/=dist; lz/=dist;
+    const power=key.intensity*Math.max(0,1-dist/key.distance);
+    let lit=AMB+power*Math.max(0,(ux*lx+uy*ly+uz*lz+WRAP)/(1+WRAP));
     for(let li=0;li<LIGHTS.length;li++){
       const L=LIGHTS[li], d=(ux*L.x+uy*L.y+uz*L.z+WRAP)/(1+WRAP);
       if(d>0) lit+=d*L.i;
     }
-    const sp=Math.max(0,ux*hnx+uy*hny+uz*hnz);
-    const s2=sp*sp, s4=s2*s2, s8=s4*s4;
-    let spec=(s4*.9+s8*s8*2.6)*gloss*gloss*.42;
-    const p=1-Math.max(0,-(ux*vx+uy*vy+uz*vz)), p2=p*p;   // (1-vn)^5 без Math.pow
-    spec+=p*p2*p2*.063*(0.35+gloss);
-    VL[i]=lit; VS[i]=spec;
+    // Широкий матовый блик и слабая подсветка на скользящих углах.
+    const hx=lx-vx, hy=ly-vy, hz=lz-vz;
+    const sp=Math.max(0,(ux*hx+uy*hy+uz*hz)/(Math.sqrt(hx*hx+hy*hy+hz*hz)||1));
+    const s2=sp*sp, s4=s2*s2;
+    const p=1-Math.max(0,-(ux*vx+uy*vy+uz*vz)), p2=p*p;
+    VL[i]=lit;
+    VS[i]=(s4*.18+s4*s4*1.04)*gloss*gloss*.23*power + p*p2*p2*.014*(.35+gloss);
   }
   /* средняя шероховатость карты — по самому мелкому уровню, один раз */
   function roughMean(T){
@@ -1301,14 +1274,14 @@ function makeSoft(host){
     let s=0; for(let i=0;i<L.d.length;i+=4) s+=L.d[i];
     return (T.mean=s/(L.d.length/4)/255);
   }
-  const BMP=new Float32Array(3);
-  function bilinear3(T,u,v,out){              // три канала: карта нормалей
+  const BMP=new Float32Array(3), STAMP=new Float32Array(4);
+  function bilinearChannels(T,u,v,out){
     const fx=(u-Math.floor(u))*T.w-.5, fy=(1-(v-Math.floor(v)))*T.h-.5;
     const x0=Math.floor(fx), y0=Math.floor(fy), ax=fx-x0, ay=fy-y0;
     const w=T.w,h=T.h,d=T.d;
     const xa=((x0%w)+w)%w, xb=((x0+1)%w+w)%w, ya=((y0%h)+h)%h, yb=((y0+1)%h+h)%h;
     const i00=(ya*w+xa)*4, i10=(ya*w+xb)*4, i01=(yb*w+xa)*4, i11=(yb*w+xb)*4;
-    for(let c=0;c<3;c++)
+    for(let c=0;c<out.length;c++)
       out[c]=((d[i00+c]*(1-ax)+d[i10+c]*ax)*(1-ay)+(d[i01+c]*(1-ax)+d[i11+c]*ax)*ay);
   }
   function bilinear(T,u,v){                   // только серый канал: зерно кожи
@@ -1358,12 +1331,13 @@ const ENV=(function(){
   return t;
 })();
 
-scene.add(new THREE.HemisphereLight(0xFFFFFF,0x101010,.30));
-const key=new THREE.DirectionalLight(0xFFFFFF,1.50);  key.position.set(-400,700,780);
-const key2=new THREE.DirectionalLight(0xFFFFFF,.42);  key2.position.set(-150,760,300);
-const fill=new THREE.DirectionalLight(0xFFFFFF,.22);  fill.position.set(680,150,420);
-const rim=new THREE.DirectionalLight(0xFFFFFF,.30);   rim.position.set(230,-430,-600);
-scene.add(key,key2,fill,rim);
+scene.add(new THREE.HemisphereLight(0xFFFFFF,0x42424A,.48));
+scene.add(key);
+for(const [x,y,z,i] of DIRECTIONAL){
+  const light=new THREE.DirectionalLight(0xFFFFFF,i);
+  light.position.set(x,y,z);
+  scene.add(light);
+}
 
 /* Плоскости-тени под чехлом больше нет. Она была задумана под аппаратный
    рендер, а чехол ни на чём не стоит: снизу выходило светлое пятно. */
@@ -1766,8 +1740,9 @@ function heightsOf(kind,S){
   return h;
 }
 function hideL037(S){
-  return {h:heightsOf("l037",S), ST:.9, nscale:.62, aBase:.58, aSpan:.36, rBase:.60, rSpan:.16,
-          aoDepth:.45, tile:180};
+  // Высоты не меняем. Бороздки видны в первую очередь по наклону поверхности.
+  return {h:heightsOf("l037",S), ST:.9, nscale:.46, aBase:.615, aSpan:.04, rBase:.65, rSpan:.035,
+          aoDepth:.032, cavityRoughness:.012, tile:180};
 }
 /* Карта высот приходит картинкой, то есть не сразу. Не пришла или не
    читается — кожа откатывается на процедурный флотар: страница без кожи
@@ -1821,6 +1796,7 @@ function leatherMaps(kind){
     }
   })();
 
+  const cavityRoughness=f.cavityRoughness ?? .10;
   for(let i=0;i<h.length;i++){
     const v=h[i];
     const cav=CLAMP(.5+(v-blur[i])*3.2);        // 0 — дно борозды, 1 — плато
@@ -1828,7 +1804,7 @@ function leatherMaps(kind){
     const a=Math.round(255*CLAMP((f.aBase+f.aSpan*v)*ao));
     ai.data[i*4]=ai.data[i*4+1]=ai.data[i*4+2]=a; ai.data[i*4+3]=255;
     // в борозде кожа глуше, на плато — глаже: отсюда неровный блеск
-    const r=Math.round(255*CLAMP(f.rBase-f.rSpan*v+(1-cav)*.10));
+    const r=Math.round(255*CLAMP(f.rBase-f.rSpan*v+(1-cav)*cavityRoughness));
     ri.data[i*4]=ri.data[i*4+1]=ri.data[i*4+2]=r; ri.data[i*4+3]=255;
   }
   for(let y=0;y<S;y++){
@@ -1853,7 +1829,8 @@ function leatherMaps(kind){
     if(srgb) t.encoding=THREE.sRGBEncoding;
     return t;
   };
-  FINISH_CACHE[kind]={albedo:mk(alb,true), rough:mk(rgh,false), normal:mk(nrm,false),
+  // Для Leather037 серый канал — линейный множитель цвета кожи.
+  FINISH_CACHE[kind]={albedo:mk(alb,kind!=="l037"), rough:mk(rgh,false), normal:mk(nrm,false),
                       nscale:f.nscale, tile:f.tile||TILE_MM};
   return FINISH_CACHE[kind];
 }
@@ -1863,16 +1840,28 @@ const group=new THREE.Group(); scene.add(group);
 let leather=null, weltMat=null, tabMat=null;
 let SHELL=null, PICK_LIST=null;
 
+// В r128 hex задаёт каналы напрямую. В Canvas переход в линейный свет
+// уже выполняет растеризатор, для WebGL он нужен на входе материала.
+function tintHide(){
+  const hex=state.hide.hex;
+  leather.color.setHex(hex);
+  weltMat.color.setHex(hex);
+  tabMat.color.setHex(mixHex(hex,0x000000,.18));
+  STRAP.userData.web.color.setHex(mixHex(hex,0x0A0A0A,.42));
+  if(MODE==="gl"){
+    for(const m of [leather,weltMat,tabMat,STRAP.userData.web]) m.color.convertSRGBToLinear();
+  }
+}
+
 function assemble(MAPS){
   tileMM=MAPS.tile;
   SHELL=buildShell(LOD.shellN,LOD.shellM,true);
 
   leather=new THREE.MeshPhysicalMaterial({
-    color:state.hide.hex,
     map:MAPS.albedo, normalMap:MAPS.normal, roughnessMap:MAPS.rough,
     normalScale:new THREE.Vector2(MAPS.nscale,MAPS.nscale),
-    roughness:1.0, metalness:0, reflectivity:.42,
-    clearcoat:.025, clearcoatRoughness:.72,
+    roughness:1.0, metalness:0, reflectivity:.36,
+    clearcoat:0,
     envMap:ENV, envMapIntensity:.16
   });
   SHELL.geos.forEach(g=>group.add(new THREE.Mesh(g,leather)));
@@ -1885,10 +1874,9 @@ function assemble(MAPS){
 
   const plan=SHELL.plan.pts;
 
-  weltMat=new THREE.MeshPhysicalMaterial({color:state.hide.hex,roughness:.54,metalness:0,
-    clearcoat:.12,clearcoatRoughness:.45,envMap:ENV,envMapIntensity:.25});
-  tabMat=new THREE.MeshPhysicalMaterial({color:mixHex(state.hide.hex,0x000000,.18),
-    roughness:.6,metalness:0,clearcoat:.12,envMap:ENV,envMapIntensity:.22});
+  weltMat=new THREE.MeshPhysicalMaterial({roughness:.72,metalness:0,
+    clearcoat:0,envMap:ENV,envMapIntensity:.16});
+  tabMat=new THREE.MeshPhysicalMaterial({roughness:.6,metalness:0,clearcoat:.12,envMap:ENV,envMapIntensity:.22});
   const steel=new THREE.MeshStandardMaterial({color:0xB6B6BA,roughness:.24,metalness:.97,
     envMap:ENV,envMapIntensity:1.05});
 
@@ -1902,6 +1890,7 @@ function assemble(MAPS){
   group.add(new THREE.Mesh(new THREE.TubeGeometry(weltCurve,LOD.welt,1.7,12,true),weltMat));
 
   buildStrap(steel);
+  tintHide();
   // сцена собрана заново — список треугольников растеризатора недействителен
   if(SOFT) SOFT.dirty();
 }
@@ -1953,8 +1942,7 @@ function ribbon(curve,segs,halfW,halfT,mat,planeN){
 
 function buildStrap(steel){
   STRAP=new THREE.Group(); group.add(STRAP);
-  const web=new THREE.MeshStandardMaterial({color:mixHex(state.hide.hex,0x0A0A0A,.42),
-    roughness:.96,metalness:0,envMap:ENV,envMapIntensity:.08});
+  const web=new THREE.MeshStandardMaterial({roughness:.96,metalness:0,envMap:ENV,envMapIntensity:.08});
   STRAP.userData.web=web;
 
   /* Хлястик на спинке: дуга поперёк кожи, обе ножки лежат на поверхности,
@@ -2056,8 +2044,13 @@ function buildStrap(steel){
    три буквы ни к чему, а на слабой графике каждая крупная канва — риск. */
 const monoCv=document.createElement("canvas"); monoCv.width=1024; monoCv.height=512;
 const monoTex=new THREE.CanvasTexture(monoCv); monoTex.anisotropy=MAXAF;
+// Оттиск смешивается с готовым кадром. Предумножение до фильтрации
+// сохраняет тонкую светлую грань даже на уменьшенных уровнях текстуры.
+monoTex.encoding=THREE.sRGBEncoding;
+monoTex.premultiplyAlpha=true;
 const mono=new THREE.Mesh(new THREE.BufferGeometry(),
-  new THREE.MeshBasicMaterial({map:monoTex,transparent:true,depthWrite:false}));
+  new THREE.MeshBasicMaterial({map:monoTex,transparent:true,depthWrite:false,toneMapped:false,
+    blending:THREE.CustomBlending,blendSrc:THREE.OneFactor,blendDst:THREE.OneMinusSrcAlphaFactor}));
 mono.renderOrder=3; mono.userData.dyn=true; group.add(mono);
 const halo=new THREE.Line(new THREE.BufferGeometry(),
   new THREE.LineBasicMaterial({color:0xF2F2F0,transparent:true,opacity:.55}));
@@ -2069,31 +2062,37 @@ const FACES={
   mono :'500 230px ui-monospace, Menlo, monospace'
 };
 function drawMono(){
-  const g=monoCv.getContext("2d");
-  g.clearRect(0,0,1024,512);
-  const txt=(state.initials||"").toUpperCase();
-  if(!txt){ monoTex.needsUpdate=true; return; }
-  g.font=FACES[state.face]; g.textAlign="center"; g.textBaseline="middle";
-  /* Блинтовый оттиск без canvas-фильтров: мягкость набирается повторными
-     отрисовками со сдвигом. Фильтры размытия идут через графическую
-     подсистему браузера и на сломанном драйвере роняют вкладку. */
-  const soft=function(dx,dy,rgba,spread,steps){
-    for(let i=0;i<steps;i++){
-      const a=Math.pow(1-i/steps,1.6)/steps*(rgba.indexOf("255,255,255")>0?1.1:2.3);
-      const r=spread*i/steps;
-      for(let k=0;k<6;k++){
-        const t=k/6*6.283;
-        g.fillStyle=rgba+(a*.42).toFixed(4)+")";
-        g.fillText(txt,512+dx+Math.cos(t)*r,256+dy+Math.sin(t)*r);
-      }
+  const g=monoCv.getContext("2d",{willReadFrequently:true});
+  const w=monoCv.width, h=monoCv.height;
+  g.clearRect(0,0,w,h);
+  const txt=state.initials.toUpperCase();
+  if(txt){
+    g.font=FACES[state.face]; g.textAlign="center"; g.textBaseline="middle";
+    g.fillText(txt,w/2,h/2,w-32);
+    const mask=g.getImageData(0,0,w,h).data;
+    const relief=g.createImageData(w,h), px=relief.data;
+    const color=new THREE.Color(state.hide.hex);
+    const brightness=.21*color.r+.72*color.g+.07*color.b;
+    const edge=color.clone().lerp(new THREE.Color(0xfff4e8),.60);
+    const depth=.345-.22*brightness;
+    // Свет сверху слева. Разность масок даёт тень только внутри штриха
+    // и узкую освещённую грань снизу справа. Дно пропускает фактуру кожи.
+    const step=(w+1)*4, samples=12;
+    for(let y=samples;y<h;y++) for(let x=samples;x<w;x++){
+      const i=(y*w+x)*4;
+      const a=mask[i+3]/255;
+      const shifted=(mask[i+3-2*step]+mask[i+3-4*step])/(2*255);
+      const rim=Math.max(0,shifted-a)*.65;
+      if(!a&&!rim) continue;
+      let shade=0;
+      for(let k=1;k<=samples;k++) shade+=1-mask[i+3-k*step]/255;
+      const shadow=a*(depth+.34*shade/samples);
+      const alpha=shadow+rim, light=255*rim/alpha;
+      px[i]=edge.r*light; px[i+1]=edge.g*light; px[i+2]=edge.b*light;
+      px[i+3]=255*alpha;
     }
-  };
-  /* Настоящий блинт на тёмной коже — это прежде всего тень: свет ловит
-     только узкую кромку. Прежние пропорции читались белой наклейкой. */
-  soft( -6, -6,"rgba(0,0,0,",      7,4);      // тень с тёмной стороны
-  soft(  5,  5,"rgba(255,255,255,",5,3);      // узкий блик со светлой
-  soft(  0,  0,"rgba(0,0,0,",      2.2,3);    // мягкая сердцевина
-  g.lineWidth=2.4; g.strokeStyle="rgba(0,0,0,.42)"; g.strokeText(txt,512,256);
+    g.putImageData(relief,0,0);
+  }
   monoTex.needsUpdate=true;
   if(SOFT) SOFT.touch();
 }
@@ -2352,10 +2351,7 @@ HIDES.forEach(function(h,i){
     b.setAttribute("aria-pressed","true");
     document.getElementById("hideName").textContent=h.name;
     if(leather){
-      leather.color.setHex(h.hex);
-      weltMat.color.setHex(h.hex);
-      tabMat.color.setHex(mixHex(h.hex,0x000000,.18));
-      if(STRAP) STRAP.userData.web.color.setHex(mixHex(h.hex,0x0A0A0A,.42));
+      tintHide(); drawMono();
       if(SOFT) SOFT.dirty();
     }
     fillSummary();
