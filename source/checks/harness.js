@@ -7,7 +7,7 @@ const NOGL=!!process.env.NOGL;
 const GLBLANK=!!process.env.GLBLANK;
 /* Страница по умолчанию WebGL не трогает; прогоны, которым он нужен,
    притворяются открытыми с ?gl=1. */
-const SEARCH=process.env.SEARCH||((NOGL||process.env.SOFT)?"":"?gl=1");
+const SEARCH=process.env.SEARCH||(process.env.SOFT?"":"?gl=1");
 let GLMADE=false;
 const FRAMES=+(process.env.FRAMES||(GLBLANK?14:3));
 
@@ -110,6 +110,7 @@ function mkEl(id,tag){
     firstChild:{nodeValue:""},
     _on:{},
     classList:{ _s:new Set(),
+      toggle(c,on=!this.contains(c)){ if(on) this.add(c); else this.remove(c); return !!on; },
       add(c){this._s.add(c);}, remove(c){this._s.delete(c);}, contains(c){return this._s.has(c);} },
     setAttribute(k,v){ this[k]=v; }, getAttribute(k){ return this[k]; },
     addEventListener(t,f){ (this._on[t]=this._on[t]||[]).push(f); },
@@ -130,6 +131,9 @@ function mkEl(id,tag){
  "size","sizeVal","posVal","posX","posY","save","reset","zipLen","finishNote",
  "strap","summary","orderForm","ordName","ordMail","ordTg","ordNote","ordSend",
  "ordCopy","ordStatus","orderHelp","orderTitle","orderIntro"].forEach(id=>REG[id]=mkEl(id));
+for(const [,view] of HTML.matchAll(/<button\b[^>]*\bdata-view="([^"]+)"/g)){
+  const b=mkEl(null,"button"); b.dataset.view=view; REG.views.appendChild(b);
+}
 
 const document={
   documentElement:mkEl("html","html"),

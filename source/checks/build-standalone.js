@@ -96,7 +96,13 @@ function get(url,binary){
        с localhost:8000 на свой хост, и молча промахнувшийся replace оставил
        бы в демо форму, которая делает вид, что отправляет. */
     const wired=html;
-    html=html.replace(/\|\| "(?:https?:\/\/localhost:8000)?\/api\/orders";/,'|| "";');
+    // У Pages нет приёмника. Выключаем также внешний адрес из window и mailto.
+    if(KEY("static")){
+      html=html.replace(/^var ORDER_ENDPOINT=[^;]*;[^\n]*\nvar ORDER_MAIL=[^;]*;/m,
+                        'var ORDER_ENDPOINT="";\nvar ORDER_MAIL="";');
+    }else{
+      html=html.replace(/\|\| "(?:https?:\/\/localhost:8000)?\/api\/orders";/,'|| "";');
+    }
     if(html===wired){
       console.error("не нашёл адрес приёмника заявок в index.html — "+
                     "демо-сборка отправляла бы заявки в никуда");

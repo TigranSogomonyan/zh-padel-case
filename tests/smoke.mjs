@@ -62,6 +62,14 @@ try {
       const page = await context.newPage();
       const pageErrors = [];
       page.on('pageerror', (error) => pageErrors.push(error.message));
+      if (process.env.ZH_STAGE1) {
+        // A static preview must stay in copy mode even on a host with an API.
+        await page.addInitScript(() => { window.__ZH_ORDER_ENDPOINT = '/api/orders'; });
+        await page.route('**/api/orders', route => {
+          pageErrors.push('Static preview attempted an order request');
+          return route.abort();
+        });
+      }
 
       const response = await page.goto(origin + '/', {
         waitUntil: 'domcontentloaded',
@@ -213,14 +221,30 @@ try {
         await aqua.focus(); await page.keyboard.press('Enter');
         assert.equal(await aqua.getAttribute('aria-pressed'),'true');
         await page.getByRole('button',{name:'Burgundy',exact:true}).click();
-        const downloadPromise=page.waitForEvent('download');
-        await page.getByRole('button',{name:'Save preview',exact:true}).click();
-        const download=await downloadPromise;
-        const pngPath=join(outputDir,'preview-'+name+'.png');
-        await download.saveAs(pngPath);
-        const png=await readFile(pngPath);
-        assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
-        assert.ok(png.length>1000);
+        const preview = async (label) => {
+          // With reduced motion the camera reaches the requested view in one frame.
+          const current = await page.evaluate(() => new Promise(resolve =>
+            requestAnimationFrame(() => resolve(window.__zhSnapshot()))));
+          const downloadPromise = page.waitForEvent('download');
+          await page.getByRole('button', {name:'Save preview', exact:true}).click();
+          const path = join(outputDir, 'preview-' + name + label + '.png');
+          await (await downloadPromise).saveAs(path);
+          const png = await readFile(path);
+          assert.equal(png.subarray(0,8).toString('hex'), '89504e470d0a1a0a');
+          assert.ok(png.length > 1000);
+          assert.ok(png.equals(Buffer.from(current.split(',')[1], 'base64')), name + label + ': stale PNG');
+          return checksum(png);
+        };
+        const back = await preview('');
+        await page.locator('#strap [data-v="off"]').click();
+        assert.notEqual(await preview('-no-strap'), back);
+        await page.locator('#strap [data-v="on"]').click();
+        assert.equal(await preview('-restored'), back);
+        await page.getByRole('button', {name:'Profile', exact:true}).click();
+        const profile = await preview('-profile');
+        await page.getByRole('button', {name:'Detail', exact:true}).click();
+        const detail = await preview('-detail');
+        assert.equal(new Set([back, profile, detail]).size, 3, name + ': duplicate camera views');
         await context.grantPermissions(['clipboard-read','clipboard-write']);
         await page.getByRole('button',{name:'Copy configuration',exact:true}).click();
         assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/leather: Burgundy/);

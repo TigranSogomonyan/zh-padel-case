@@ -17,15 +17,32 @@ check("сводка заказа заполнена",()=>{ if(!/Leather/.test(RE
 check("выбор кожи",()=>{ REG.swatches.children[3].onclick(); });
 check("сводка следит за кожей",()=>{ if(!/Orange/.test(REG.summary.innerHTML)) throw new Error(REG.summary.innerHTML.slice(0,120)); });
 check("смена шрифта",()=>{ REG.face.fire("click",{target:Object.assign(mkEl(null,"button"),{dataset:{v:"grot"}})}); });
-check("ремень снимается",()=>{ REG.strap.fire("click",{target:Object.assign(mkEl(null,"button"),{dataset:{v:"off"}})}); });
+check("ремень снимается и возвращается",()=>{
+  const strap=H.scene.getObjectByName("web").parent;
+  for(const v of ["off","on"]){
+    REG.strap.fire("click",{target:Object.assign(mkEl(null,"button"),{dataset:{v}})});
+    if(strap.visible!==(v==="on")) throw new Error("видимость ремня при "+v);
+  }
+});
 check("инициалы",()=>{ REG.inits.value="ЖЯ!x"; REG.inits.fire("input"); if(REG.inits.value!=="ЖЯX") throw new Error(REG.inits.value); });
 check("размер оттиска",()=>{ REG.size.value="55"; REG.size.fire("input"); });
 check("положение оттиска",()=>{ REG.posX.value="-90"; REG.posX.fire("input",{target:REG.posX});
                                 REG.posY.value="-180"; REG.posY.fire("input",{target:REG.posY}); });
 check("оттиск не уехал за край",()=>{ if(!/across/.test(REG.summary.innerHTML)) throw new Error("нет размещения"); });
 console.log("     "+REG.posVal.textContent+"  (ползунки: "+REG.posX.value+" / "+REG.posY.value+")");
-check("виды камеры",()=>{ REG.views.fire("click",{target:Object.assign(mkEl(null,"button"),{dataset:{view:"edge"}})}); });
-check("сброс",()=>{ REG.reset.onclick(); });
+check("виды камеры и Detail",()=>{
+  for(const view of ["hero","front","edge","back","detail"]){
+    const target=REG.views.children.find(b=>b.dataset.view===view);
+    if(!target) throw new Error("нет кнопки "+view);
+    REG.views.fire("click",{target});
+    if(target.getAttribute("aria-pressed")!=="true" || REG.stage.classList.contains("view-detail")!==(view==="detail"))
+      throw new Error("не выбран ракурс "+view);
+  }
+});
+check("сброс",()=>{
+  REG.reset.onclick();
+  if(REG.stage.classList.contains("view-detail")) throw new Error("остался Detail");
+});
 check("сохранение превью",()=>{
   if(typeof REG.save.onclick!=="function"){ console.log("     (в этой сборке кнопки нет)"); return; }
   REG.save.onclick();

@@ -5,13 +5,13 @@ let fail=0;
 function ok(n,c,i){ console.log((c?"  ok   ":"  FAIL ")+n+(i?"   "+i:"")); if(!c) fail++; }
 if(!scene){ console.log("сцена не собралась"); process.exit(1); }
 
-/* корпус — три первые сетки в группе */
+/* Корпус и стропа имеют UV, у корпуса есть ещё карта нормалей. */
 const meshes=[];
 scene.traverse(o=>{ if(o.isMesh||o.isInstancedMesh) meshes.push(o); });
 console.log("сеток в сцене:", meshes.length);
 
-const shell=meshes.filter(m=>m.geometry.attributes.uv && m.geometry.type!=="TubeGeometry" &&
-                             m.geometry.attributes.position.count>2000);
+const shell=meshes.filter(m=>m.geometry.attributes.uv && m.material.normalMap);
+ok("боковина и две крышки", shell.length===3);
 console.log("\n== корпус ==");
 const box=new T.Box3();
 shell.forEach(m=>box.union(new T.Box3().setFromBufferAttribute(m.geometry.attributes.position)));
@@ -41,7 +41,7 @@ console.log("\n== мягкость сечения ==");
 })();
 
 console.log("\n== рант, молния, ремень ==");
-const welts=meshes.filter(m=>m.geometry.type==="TubeGeometry");
+const welts=meshes.filter(m=>m.geometry.type==="TubeGeometry" && m.material.metalness===0);
 ok("кант по всему периметру есть", welts.length>0, welts.length+" трубчатых деталей");
 (function(){
   const w=welts[0], p=w.geometry.attributes.position;
@@ -53,35 +53,45 @@ ok("кант по всему периметру есть", welts.length>0, welts
 ok("молнии нет: зубцов инстансами не осталось", !meshes.some(m=>m.isInstancedMesh));
 
 /* ремень */
-const strapGrp=[];
-scene.traverse(o=>{ if(o.type==="Group") strapGrp.push(o); });
+const parts=name=>meshes.filter(m=>m.name===name);
 (function(){
-  // стропа — самая длинная лента без uv и не труба
-  const web=meshes.filter(m=>!m.geometry.attributes.uv && m.geometry.type==="BufferGeometry"
-                             && m.geometry.attributes.position.count>800);
-  ok("стропа построена", web.length>=1, web.length+" лент");
-  if(!web.length) return;
-  const long=web.reduce((a,b)=>a.geometry.attributes.position.count>b.geometry.attributes.position.count?a:b);
-  const p=long.geometry.attributes.position;
-  const b=new T.Box3().setFromBufferAttribute(p), s=b.getSize(new T.Vector3());
-  console.log("  стропа: габарит "+s.x.toFixed(0)+" × "+s.y.toFixed(0)+" × "+s.z.toFixed(0)+" мм");
-  // длина по осевой
-  let len=0; const W=12;
-  for(let i=W;i<p.count;i+=W){
-    const a=new T.Vector3(), c=new T.Vector3();
-    for(let k=0;k<W;k++){ a.add(new T.Vector3().fromBufferAttribute(p,i-W+k)); c.add(new T.Vector3().fromBufferAttribute(p,i+k)); }
-    len+=a.multiplyScalar(1/W).distanceTo(c.multiplyScalar(1/W));
+  const web=parts("web").concat(parts("tail"));
+  ok("обе части стропы построены", parts("web").length===1 && parts("tail").length===1);
+  const b=new T.Box3();
+  let len=0, minW=Infinity, maxW=0;
+  for(const m of web){
+    b.expandByObject(m);
+    const {position:p,uv}=m.geometry.attributes;
+    ok(m.name+" — матовая стропа с плетением", !!uv && !!m.material.map &&
+       m.material.roughness>.8 && m.material.metalness===0);
+    if(!uv) continue;
+    // Поперечные ряды имеют общий V. При U=0 и U=1 лежат кромки.
+    let prev=null;
+    for(let i=0;i<p.count;){
+      const start=i, left=new T.Vector3().fromBufferAttribute(p,start);
+      let right=null;
+      while(i<p.count && uv.getY(i)===uv.getY(start)){
+        if(uv.getX(i)===1) right=new T.Vector3().fromBufferAttribute(p,i);
+        i++;
+      }
+      if(uv.getX(start)!==0 || !right){ ok("края развёртки "+m.name,false); break; }
+      const width=left.distanceTo(right);
+      minW=Math.min(minW,width); maxW=Math.max(maxW,width);
+      const mid=left.lerp(right,.5);
+      if(prev) len+=prev.distanceTo(mid);
+      prev=mid;
+    }
   }
-  console.log("  длина стропы по осевой: "+(len/10).toFixed(0)+" см");
-  ok("стропа длиной с плечевой ремень (70..130 см)", len>700 && len<1300, (len/10).toFixed(0)+" см");
-  ok("ширина ленты около 25 мм", Math.max(s.x,s.y,s.z)>200, "габарит "+s.x.toFixed(0));
+  ok("суммарная длина стропы (70..130 см)", len>700 && len<1300, (len/10).toFixed(1)+" см");
+  ok("ширина стропы 25 мм", minW>24.9 && maxW<25.1, minW.toFixed(2)+" .. "+maxW.toFixed(2));
   ok("стропа уходит вбок и назад от корпуса", b.min.x<-120 && b.min.z<-100,
      "x до "+b.min.x.toFixed(0)+", z до "+b.min.z.toFixed(0));
-  ok("концы стропы держатся у макушки и у торца", b.max.y>240 && b.min.y<-240,
-     b.min.y.toFixed(0)+" .. "+b.max.y.toFixed(0));
+  ok("ленты доходят до ушек обоих карабинов", parts("eye").length===2 &&
+     parts("eye").every(eye=>web.some(m=>new T.Box3().setFromObject(m).intersectsBox(new T.Box3().setFromObject(eye)))));
 })();
-const rings=meshes.filter(m=>m.geometry.type==="TorusGeometry");
-ok("полукольца и карабины на месте", rings.length>=6, rings.length+" колец");
+const hardware=["D-ring","hook","gate","neck","eye"];
+ok("два полукольца и два карабина", hardware.every(name=>parts(name).length===2));
+ok("рамка регулятора с перемычкой", parts("slider").length===1 && parts("centre bar").length===1);
 
 console.log("\n== габарит и крепёж на спинке ==");
 (function(){
@@ -105,11 +115,9 @@ console.log("\n== габарит и крепёж на спинке ==");
     ok("  не отходит от спинки дальше 16 мм", kb.min.z>-40, kb.min.z.toFixed(1));
     ok("  стоит в пределах чехла по длине", Math.abs(c.y)<230, c.y.toFixed(0));
   });
-  scene.updateMatrixWorld(true);
-  const rr=meshes.filter(m=>m.geometry.type==="TorusGeometry");
-  const back=rr.filter(function(m){
-    return new T.Vector3().setFromMatrixPosition(m.matrixWorld).z<-20; });
-  ok("полукольца и карабины смотрят назад", back.length>=4, back.length+" колец сзади");
+  const back=hardware.flatMap(parts).map(m=>new T.Box3().setFromObject(m));
+  ok("полукольца и карабины на спинке у обоих концов чехла",
+     back.every(b=>b.max.z<-20) && back.some(b=>b.min.y>180) && back.some(b=>b.max.y<-180));
 })();
 
 console.log("\n== ничего лишнего ==");
